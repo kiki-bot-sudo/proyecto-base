@@ -17,7 +17,7 @@ asíncronas fuera de orden.
 ### Pasos
 
 ```bash
-git clone https://github.com/<tu-usuario>/proyecto-base.git
+git clone https://github.com/kiki-bot-sudo/proyecto-base.git
 cd proyecto-base
 
 python3 -m venv .venv

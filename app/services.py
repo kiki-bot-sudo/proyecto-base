@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from .auth import require_permission
@@ -24,15 +24,16 @@ def get_account_for_session(
 ) -> Account:
     require_permission(session, "accounts.read")
     account = store.get_account(account_id)
-    if account is None:
-        raise ValidationError("Cuenta no disponible")
 
     # TODO EXAMEN 1 — AISLAMIENTO ENTRE EMPRESAS
-    # También debe rechazarse cuando:
-    #   - account.company_id no coincide con session.company_id;
-    #   - account.is_active es False.
-    # Usa exactamente ValidationError("Cuenta no disponible").
-    # No incluyas nombre, saldo, empresa ni identificadores en el mensaje.
+    # Inexistente, inactiva o de otra empresa reciben el mismo mensaje genérico:
+    # así no se puede distinguir si la cuenta existe en otra empresa.
+    if (
+        account is None
+        or not account.is_active
+        or account.company_id != session.company_id
+    ):
+        raise ValidationError("Cuenta no disponible")
     return account
 
 
@@ -51,19 +52,26 @@ def build_financial_series(
     transactions = store.list_transactions(account.id)
 
     # TODO EXAMEN 2 — INVARIANTES DE LA SERIE FINANCIERA
-    # La implementación actual tiene tres defectos intencionales:
-    #   - ignora movimientos activos anteriores al período;
-    #   - incluye movimientos inactivos;
-    #   - omite los días sin movimientos.
-    # El último balance debe coincidir con:
-    # openingBalance + suma de net del período.
+    # 1. Solo participan movimientos activos.
+    # 2. Los movimientos anteriores a from_date se acumulan en opening_balance.
+    # 3. Cada día del rango [from_date, to_date] aparece exactamente una vez.
+    zero = Decimal("0.00")
     opening_balance = account.opening_balance
     by_day: dict[date, dict[str, Decimal]] = defaultdict(
-        lambda: {"income": Decimal("0.00"), "expense": Decimal("0.00")}
+        lambda: {"income": zero, "expense": zero}
     )
 
     for transaction in transactions:
-        if from_date <= transaction.transaction_date <= to_date:
+        if not transaction.is_active:
+            continue
+        signed = (
+            transaction.amount
+            if transaction.transaction_type == "INCOME"
+            else -transaction.amount
+        )
+        if transaction.transaction_date < from_date:
+            opening_balance += signed
+        elif transaction.transaction_date <= to_date:
             bucket = by_day[transaction.transaction_date]
             if transaction.transaction_type == "INCOME":
                 bucket["income"] += transaction.amount
@@ -72,9 +80,11 @@ def build_financial_series(
 
     balance = opening_balance
     points: list[FinancialPoint] = []
-    for current_date in sorted(by_day):
-        income = by_day[current_date]["income"]
-        expense = by_day[current_date]["expense"]
+    current_date = from_date
+    while current_date <= to_date:
+        day = by_day.get(current_date, {"income": zero, "expense": zero})
+        income = day["income"]
+        expense = day["expense"]
         net = income - expense
         balance += net
         points.append(
@@ -86,6 +96,7 @@ def build_financial_series(
                 balance=balance,
             )
         )
+        current_date += timedelta(days=1)
 
     return FinancialSeries(
         account=account,
